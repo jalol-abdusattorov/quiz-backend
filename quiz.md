@@ -142,18 +142,18 @@ async def get_data(user: dict = Depends(verify_token)):
 ADMIN & AUTH = ADMIN VA AUTHORIZED
 
 QUIZZES
-- POST   /quizzes (quiz yaratish)                       ---  ADMIN & AUTH 
-- GET    /quizzes/get-all-quizzes/{page}                ---          AUTH 
-- GET    /quizzes/{quiz_id}                             ---          AUTH 
-- DELETE /quizzes/{quiz_id}                             ---  ADMIN & AUTH 
-- POST   /quizzes/{quiz_id}/start                       ---          AUTH 
-- POST   /quizzes/{quiz_id}/submit                      ---          AUTH 
-- GET    /quizzes/{quiz_id}/leaderboard/{page}          ---          AUTH 
-- GET    /quizzes/{quiz_id}/statistics                  ---  ADMIN & AUTH 
-- GET    /quizzes/{quiz_id}/attempts-by-score           ---          AUTH 
-- GET    /quizzes/{quiz_id}/leaderboard-rankings/{page} ---          AUTH 
-- GET    /quizzes/{quiz_id}/dashboard                   ---          AUTH 
-- GET    /questions/{quiz_id}/hardest-questions/{page}  ---          AUTH 
+- POST   /quizzes (quiz yaratish)                       ---  ADMIN & AUTH ✅
+- GET    /quizzes/get-all-quizzes/{page}                ---          AUTH ✅
+- GET    /quizzes/{quiz_id}                             ---          AUTH ✅
+- DELETE /quizzes/{quiz_id}                             ---  ADMIN & AUTH ✅
+- POST   /quizzes/{quiz_id}/start                       ---          AUTH ✅
+- POST   /quizzes/{quiz_id}/submit                      ---          AUTH ✅
+- GET    /quizzes/{quiz_id}/leaderboard/{page}          ---          AUTH ✅
+- GET    /quizzes/{quiz_id}/statistics                  ---  ADMIN & AUTH ✅
+- GET    /quizzes/{quiz_id}/attempts-by-score           ---          AUTH ✅
+- GET    /quizzes/{quiz_id}/leaderboard-rankings/{page} ---          AUTH ✅
+- GET    /quizzes/{quiz_id}/dashboard                   ---          AUTH ✅
+- GET    /questions/{quiz_id}/hardest-questions/{page}  ---          AUTH ✅
 
 USERS
 - POST   /users                          ---  ANYONE (NO AUTH) ✅
@@ -168,3 +168,18 @@ QUESTIONS
 - POST   /questions                           ---  ADMIN & AUTH ✅
 - GET    /questions/{question_id}             ---  ADMIN & AUTH ✅
 - GET    /questions/{question_id}/statistics  ---  ADMIN & AUTH ✅
+
+=== Code Cleanliness ===
+ArjanCodes;
+1. Write meaningfull names. Variable names, function names, class names, folder names, file names, etc. Remove useless (or easily checkable) fuctions
+2. Using comments wisely. Sometimes dont write what the program does, instead write why we need the program
+3. Functions/modules should have a single responsibilty.
+4. Handle exceptions as seperate logic.
+5. format properly
+
+Tech With Tim;
+1. negated if statements.
+2. better/clean/understandable variable names.
+3. break apart large functions to smaller functions.
+4. Magic numbers.
+5. self documenting codes, removing un-necessary comments. Try not to use comments unless you absolutely have to.

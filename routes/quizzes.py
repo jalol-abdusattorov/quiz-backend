@@ -1,15 +1,20 @@
-import json
-from typing import Annotated
 import bson
-from fastapi import APIRouter, Depends, HTTPException, Request, status
 from bson import ObjectId
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from datetime import datetime as dt
 
 from mongodb import *
 from models import *
-from utils import random_id, swagger_bearer_scheme
+from routes.route_utils import swagger_bearer_scheme, check_valid_quiz, update_quiz_json_file_after_starting, find_errors_and_get_score_after_submitting
+from utils import random_id
 
 router = APIRouter()
+
+page_exception = HTTPException(status_code=400, detail="page should be greater than 0")
+invalid_id_exception = HTTPException(status_code=400, detail="invalid id")
+quiz_not_found_exception = HTTPException(status_code=404, detail="quiz not found")
+permission_denied_exception = HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="permission denied")
 
 # AUTHORIZED AND ADMIN
 @router.post("/quizzes")
@@ -19,33 +24,9 @@ def create_quiz(
     _: Annotated[str, Depends(swagger_bearer_scheme)]
 ):
     if not request.state.admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="permission denied")
+        raise permission_denied_exception
 
-    if not quiz.title.strip():
-        raise HTTPException(status_code=400, detail="title shouldn't be empty")
-
-    if not all(q_id.strip() for q_id in quiz.question_ids):
-        raise HTTPException(status_code=400, detail="there should be no empty question_ids")
-
-    if quiz.difficulty not in ['easy', 'medium', 'hard']:
-        raise HTTPException(status_code=400, detail="difficulty must be easy, medium or hard")
-
-    if quiz.time_limit <= 0:
-        raise HTTPException(status_code=400, detail="time_limit should be greater than 0")
-    
-    for i in range(len(quiz.question_ids)):
-        try:
-            quiz.question_ids[i] = ObjectId(quiz.question_ids[i])
-
-            is_valid_question_id = questions_collection.find_one({ "_id": quiz.question_ids[i] })
-
-            if not is_valid_question_id:
-                raise HTTPException(status_code=404, detail=f"question id '{quiz.question_ids[i]}' not found")
-
-        except bson.errors.InvalidId:
-            raise HTTPException(status_code=400, detail=f"invalid qustion id {quiz.question_ids[i]}")
-
-    
+    check_valid_quiz(quiz)
 
     new_quiz = {
         "title": quiz.title,
@@ -60,6 +41,7 @@ def create_quiz(
     quiz_id = quizzes_collection.insert_one(new_quiz).inserted_id
     return {"quiz_id": str(quiz_id)}
 
+
 # AUTHORIZED
 @router.get("/quizzes/get-all-quizzes/{page}")
 def get_quizzes(
@@ -67,14 +49,14 @@ def get_quizzes(
     request: Request,
     _: Annotated[str, Depends(swagger_bearer_scheme)]
 ):
-    if page <= 0:
-        raise HTTPException(status_code=400, detail="page should be greater than 0")
+    if page <= 0: raise page_exception
 
     skipping_pages = (page - 1) * 10
     limit = 10
 
     page_quizzes = quizzes_collection.find({}).skip(skipping_pages).limit(limit)
 
+    # avoid return the ObjectId at all cost
     quizzes = []
     for quiz in page_quizzes:
         quiz["_id"] = str(quiz["_id"])
@@ -86,6 +68,7 @@ def get_quizzes(
         return {"message": "this page is empty"}
 
     return {"quizzes": quizzes}
+
 
 # AUTHORIZED
 @router.get("/quizzes/{quiz_id}")
@@ -99,15 +82,17 @@ def get_quiz(
         quiz = quizzes_collection.find_one({ "_id": quiz_id })
         
         if not quiz:
-            raise HTTPException(status_code=404, detail="quiz not found")
+            raise quiz_not_found_exception
 
+        # avoid returning the ObjectId here too
         quiz['_id'] = str(quiz['_id'])
         quiz["question_ids"] = [str(question_id) for question_id in quiz['question_ids']]
 
         return quiz
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED AND ADMIN
 @router.delete("/quizzes/{quiz_id}")
@@ -117,14 +102,14 @@ def delete_quiz(
     _: Annotated[str, Depends(swagger_bearer_scheme)]
 ):
     if not request.state.admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="permission denied")
+        raise permission_denied_exception
 
     try:
         quiz_id = ObjectId(quiz_id)
         result = quizzes_collection.delete_one({ "_id": quiz_id })
 
         if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="quiz not found")
+            raise quiz_not_found_exception
 
         return {
             "message": "deleted succesfuly",
@@ -132,7 +117,8 @@ def delete_quiz(
         }
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.post("/quizzes/{quiz_id}/start")
@@ -143,28 +129,23 @@ def start_quiz(
 ):
     try:
         quiz_id = ObjectId(quiz_id)
+
         if not quizzes_collection.find_one({ "_id": quiz_id }):
-            raise HTTPException(status_code=404, detail="quiz not found")
+            raise quiz_not_found_exception
 
         _id = random_id()
 
-        with open("quiz.json", 'r') as f:
-            quizzes = json.load(f)
-            quizzes.append({
-                "attempt_id": _id,
-                "quiz_id": str(quiz_id),
-                "started_at": dt.now().strftime("%Y-%m-%d %H:%M:%S")
-            })
-            with open('quiz.json', 'w') as f2:
-                json.dump(quizzes, f2, indent = 4)
+        update_quiz_json_file_after_starting(_id, str(quiz_id))
 
         return {
                 "attempt_id": _id,
                 "quiz_id": str(quiz_id),
                 "started_at": dt.now()
         }
+
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=404, detail="quiz not found")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.post("/quizzes/{quiz_id}/submit")
@@ -176,73 +157,23 @@ def submit_quiz(
 ):
     try:
         quiz_id = ObjectId(quiz_id)
-        user_id = ObjectId(request.user_id)
-        quiz = quizzes_collection.find_one({ "_id": quiz_id })
-        user = users_collection.find_one({ "_id": user_id })
 
-        if not quiz: raise HTTPException(status_code=404, detail="quiz not found")
+        quiz = quizzes_collection.find_one({ "_id": quiz_id })
+        user = users_collection.find_one({ "email": _request.state.user['sub'] })
+
+        if not quiz: raise quiz_not_found_exception
         if not user: raise HTTPException(status_code=404, detail="user not found")
 
-        seen_q_ids = []
+        answers, score, quiz_json_started_at = find_errors_and_get_score_after_submitting(request, quiz)
 
-        answers = []
-
-        count = 0
-        score = 0
-        for answer in request.answers:
-            answer['question_id'] = ObjectId(answer['question_id'])
-
-            if 0 > answer['selected_answer'] or 3 < answer['selected_answer']:
-                raise HTTPException(status_code=403, detail="only available answers 0, 1, 2 and 3")
-
-            if str(answer['question_id']) in seen_q_ids:
-                raise HTTPException(status_code=403, detail="cannot accept duplicate question_ids")
-
-            if answer['question_id'] not in quiz['question_ids']:
-                raise HTTPException(status_code=404, detail=f"question not found '{answer['question_id']}'")
-
-            seen_q_ids.append(str(answer['question_id']))
-
-            question = questions_collection.find_one({ "_id": answer['question_id'] })
-            if answer['selected_answer'] == question['correct_answer']:
-                score += 1
-                answers.append({
-                                "question_id": answer['question_id'],
-                                "selected_answer": answer['selected_answer'],
-                                "is_correct": True
-                })
-            else:
-                answers.append({
-                    "question_id": answer['question_id'],
-                    "selected_answer": answer['selected_answer'],
-                    "is_correct": False
-                })
-            count += 1
-
-        if count != len(quiz['question_ids']):
-            raise HTTPException(status_code=400, detail=f"please answer all of the questions (answered {count}/{len(quiz['question_ids'])})")
-
-        with open("quiz.json", "r") as f:
-            quizzes = json.load(f)
-
-            for i in quizzes:
-                if request.attempt_id == i['attempt_id']:
-                    quiz_json = i
-                    with open("quiz.json", 'w') as f2:
-                        quizzes.remove(i)
-                        json.dump(quizzes, f2, indent = 4)
-                    break
-            else:
-                raise HTTPException(status_code=403, detail="quiz didn't started yet or invalid attempt_id")
-
-        started_at = dt.strptime(quiz_json['started_at'], "%Y-%m-%d %H:%M:%S")
+        started_at = dt.strptime(quiz_json_started_at, "%Y-%m-%d %H:%M:%S")
         completed_at = dt.now()
         time_taken = completed_at - started_at
         time_taken = int(time_taken.total_seconds())
 
         total = len(quiz['question_ids'])
         new_result = {
-            "user_id": ObjectId(request.user_id),
+            "user_id": user['_id'],
             "quiz_id": quiz_id,
 
             "answers": answers,
@@ -257,14 +188,14 @@ def submit_quiz(
         }
 
         results_collection.insert_one(new_result)
-        new_result.pop("_id")
-        new_result.pop("user_id")
-        new_result.pop("quiz_id")
-        new_result.pop("answers")
+        # avoid returning ObjectId, and dont return answers as it can get large
+        for popping_value in ["_id", "user_id", "quiz_id", "answers"]:
+            new_result.pop(popping_value)
 
         return new_result
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=404, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED  
 @router.get("/quizzes/{quiz_id}/leaderboard/{page}")
@@ -278,10 +209,10 @@ def get_quiz_leaderboard(
         quiz_id = ObjectId(quiz_id)
         
         if not quizzes_collection.find_one({ "_id": quiz_id }):
-            raise HTTPException(status_code=404, detail="Quiz doesnt exist")
+            raise quiz_not_found_exception
 
         if page <= 0:
-            raise HTTPException(status_code=400, detail="page should be greater than 0")
+            raise page_exception
 
         skipping_value = (page - 1) * 10
         limit = 10
@@ -347,7 +278,8 @@ def get_quiz_leaderboard(
         return {'results': final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=403, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED AND ADMIN
 @router.get('/quizzes/{quiz_id}/statistics')
@@ -356,8 +288,14 @@ def get_quiz_statistics(
     request: Request,
     _: Annotated[str, Depends(swagger_bearer_scheme)]
 ):
+    if not request.state.admin:
+        raise permission_denied_exception
+
     try:
         quiz_id = ObjectId(quiz_id)
+        
+        if not quizzes_collection.find_one({ "_id": quiz_id }):
+            raise quiz_not_found_exception
 
         result = results_collection.aggregate([
             {
@@ -394,10 +332,11 @@ def get_quiz_statistics(
 
         final_result[0].pop("_id")
 
-        return {"results": final_result}
+        return {"results": final_result[0]}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=403, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/quizzes/{quiz_id}/attempts-by-score")
@@ -408,6 +347,9 @@ def get_number_of_attempts_by_score(
 ):
     try:
         quiz_id = ObjectId(quiz_id)
+
+        if not quizzes_collection.find_one({ "_id": quiz_id }):
+            raise quiz_not_found_exception
 
         result = results_collection.aggregate([
             {
@@ -433,13 +375,14 @@ def get_number_of_attempts_by_score(
         final_result = list(result)
 
         if not final_result:
-            return {'message': "this quiz haven't been tried yet or invalid id"}
+            return {'message': "this quiz haven't been tried yet"}
 
         
         return {"results": final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=403, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/quizzes/{quiz_id}/leaderboard-rankings/{page}")
@@ -453,10 +396,10 @@ def get_quiz_leaderboard_rankings(
         quiz_id = ObjectId(quiz_id)
 
         if not quizzes_collection.find_one({ "_id": quiz_id }):
-            raise HTTPException(status_code=404, detail="Quiz doesnt exist")
+            raise quiz_not_found_exception
 
         if page <= 0:
-            raise HTTPException(status_code=400, detail="page should be greater than 0")
+            raise page_exception
 
         skipping_value = (page - 1) * 10
         limit = 10
@@ -528,7 +471,8 @@ def get_quiz_leaderboard_rankings(
         return {"results": final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/quizzes/{quiz_id}/dashboard")
@@ -542,7 +486,7 @@ def get_quiz_dashboard(
 
         quiz = quizzes_collection.find_one({ "_id": quiz_id })
         if not quiz:
-            raise HTTPException(status_code=404, detail="quiz not found")
+            raise quiz_not_found_exception
 
         result = results_collection.aggregate([
             {
@@ -671,39 +615,29 @@ def get_quiz_dashboard(
                                         '$switch': {
                                             'branches': [
                                                 {
-                                                    'case': {
-                                                        '$eq': [ '$$item._id', 0 ]
-                                                    }, 
+                                                    'case': { '$eq': [ '$$item._id', 0 ] }, 
                                                     'then': '0-20'
                                                 },
                                                 {
-                                                    'case': {
-                                                        '$eq': [ '$$item._id', 21 ]
-                                                    }, 
+                                                    'case': { '$eq': [ '$$item._id', 21 ] }, 
                                                     'then': '21-40'
                                                 },
                                                 {
-                                                    'case': {
-                                                        '$eq': [ '$$item._id', 41 ]
-                                                    }, 
+                                                    'case': { '$eq': [ '$$item._id', 41 ] }, 
                                                     'then': '41-60'
                                                 },
                                                 {
-                                                    'case': {
-                                                        '$eq': [ '$$item._id', 61 ]
-                                                    }, 
+                                                    'case': { '$eq': [ '$$item._id', 61 ] }, 
                                                     'then': '61-80'
                                                 },
                                                 {
-                                                    'case': {
-                                                        '$eq': [ '$$item._id', 81 ]
-                                                    }, 
+                                                    'case': { '$eq': [ '$$item._id', 81 ] }, 
                                                     'then': '81-100'
                                                 }
                                             ], 
                                             'default': 'Other'
                                         }
-                                    }, 
+                                    },
                                     'v': '$$item.count'
                                 }
                             }
@@ -728,15 +662,11 @@ def get_quiz_dashboard(
                             'in': {
                                 'question_id': {
                                     '$toString': {
-                                        '$arrayElemAt': [
-                                            '$questions.question_ids', '$$idx'
-                                        ]
+                                        '$arrayElemAt': [ '$questions.question_ids', '$$idx' ]
                                     }
                                 }, 
                                 'difficulty': {
-                                    '$arrayElemAt': [
-                                        '$questions._id', '$$idx'
-                                    ]
+                                    '$arrayElemAt': [ '$questions._id', '$$idx' ]
                                 }
                             }
                         }
@@ -756,7 +686,8 @@ def get_quiz_dashboard(
 
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/questions/{quiz_id}/hardest-questions/{page}")
@@ -770,10 +701,10 @@ def get_quiz_hardest_questions(
         quiz_id = ObjectId(quiz_id)
 
         if not quizzes_collection.find_one({ "_id": quiz_id }):
-            raise HTTPException(status_code=404, detail="Quiz doesnt exist")
+            raise quiz_not_found_exception
 
         if page <= 0:
-            raise HTTPException(status_code=400, detail="page should be greater than 0")
+            raise page_exception
 
         skipping_value = (page - 1) * 10
         limit = 10
@@ -846,4 +777,4 @@ def get_quiz_hardest_questions(
         return {"result": final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception

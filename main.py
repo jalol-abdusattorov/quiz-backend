@@ -1,11 +1,9 @@
-from typing import Annotated
-from fastapi import Depends, FastAPI, Header, Request, Response
-from dotenv import load_dotenv, find_dotenv
-from fastapi.responses import JSONResponse
-from fastapi.security import HTTPBearer
-from starlette.middleware.base import BaseHTTPMiddleware
 import jwt
 import os
+from fastapi import FastAPI, Request
+from dotenv import load_dotenv, find_dotenv
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from routes.users import router as users_router
 from auth.routes.auth_router import auth_router
@@ -17,7 +15,7 @@ load_dotenv(dotenv_path)
 
 SECRET_KEY = os.getenv("JWT_SECRET_KEY")
 ALGORITHM = os.getenv("ALGORITHM")
-
+public_endpoints = ["/docs", "/openapi.json", "/api/auth/login", "/users", "/"]
 
 openapi_tags = [
     {
@@ -40,7 +38,8 @@ openapi_tags = [
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in ["/docs", "/openapi.json", "/api/auth/login", "/users", "/"]:
+        # Open the public endpoints because they dont need auth
+        if request.url.path in public_endpoints:
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization")
@@ -51,11 +50,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
             token = auth_header.split(" ")[1]
             payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
             
-            # Inject user and token payload into state
+            # Inject user, token payload and admin status into state for auth 
             request.state.user = payload
             request.state.token_string = token
             request.state.admin = payload['admin']
 
+        except jwt.ExpiredSignatureError:
+            return JSONResponse(status_code=403, content={"detail": "Token has expired"})
         except jwt.PyJWTError:
             return JSONResponse(status_code=401, content={"detail": "Invalid token"})
 
@@ -64,11 +65,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 app = FastAPI(openapi_tags=openapi_tags, title="Quiz Backend")
 app.add_middleware(AuthMiddleware)
 
-
 @app.get("/")
 def get():
     return {"message": "homepage"}
-
 
 app.include_router(users_router, tags=["Users"])
 app.include_router(auth_router, prefix="/api",)

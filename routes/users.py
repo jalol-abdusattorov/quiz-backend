@@ -1,16 +1,20 @@
-from typing import Annotated
-
 import bson
+from bson import ObjectId
+from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from datetime import datetime as dt
-from bson import ObjectId
+
 
 from models import UserRequest
 from mongodb import *
 from auth.utils.auth_utils import get_password_hash
-from utils import swagger_bearer_scheme
+from routes.route_utils import swagger_bearer_scheme, check_valid_user_inputs
 
 router = APIRouter()
+
+invalid_id_exception = HTTPException(status_code=400, detail="invalid id")
+user_doesnt_exist_exception = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="user doesn't exist")
+
 
 # NO AUTH
 @router.post("/users")
@@ -19,12 +23,7 @@ def create_user(user: UserRequest):
     if unique_email:
         raise HTTPException(status_code=status.HTTP_226_IM_USED, detail="email is not unique")
 
-    if not user.username.strip():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="username shouldn't be empty")
-    if not user.email.strip():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="email shouldn't be empty")
-    if not user.password.strip():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="password shouldn't be empty")
+    check_valid_user_inputs(user)
 
     if "admin" not in [i['role'] for i in users_collection.find({})]:
         new_user = {
@@ -46,6 +45,7 @@ def create_user(user: UserRequest):
     user_id = users_collection.insert_one(new_user).inserted_id
     return {"user_id": str(user_id)}
 
+
 # AUTHORIZED
 @router.get("/users/{user_id}")
 def get_user(
@@ -58,14 +58,16 @@ def get_user(
         user = users_collection.find_one({ "_id": user_id })
 
         if not user:
-            raise HTTPException( status_code=404, detail="user not found")
+            raise user_doesnt_exist_exception
 
-        user['_id'] = str(user['_id'])
+        # avoid returning ObjectId, and dont return password
+        status.HTTP_400_BAD_REQUEST['_id'] = str(user['_id'])
         user.pop("password_hash")
 
         return user
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/users/{user_id}/statistics")
@@ -77,12 +79,16 @@ def get_user_statistics(
     try:
         user_id = ObjectId(user_id)
 
+        if not users_collection.find_one({ "_id": user_id }):
+            raise user_doesnt_exist_exception
+
         result = results_collection.aggregate([
                 {
                     '$match': {
                         'user_id': user_id
                     }
-                }, {
+                },
+                {
                     '$group': {
                         '_id': None, 
                         'quizzes_taken': {
@@ -114,11 +120,8 @@ def get_user_statistics(
                         'correct_answers': '$correct_answers', 
                         'accuracy': {
                             '$multiply': [
-                                {
-                                    '$divide': [
-                                        '$correct_answers', '$total_questions_answered'
-                                    ]
-                                }, 100
+                                { '$divide': [ '$correct_answers', '$total_questions_answered' ] },
+                                100
                             ]
                         }
                     }
@@ -128,12 +131,13 @@ def get_user_statistics(
         final_result = list(result)
 
         if not final_result:
-            return {"message": "this user has no statistics or invalid id"}
+            return {"message": "this user has no statistics"}
 
         return {"result": final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception
+
 
 # AUTHORIZED
 @router.get("/users/{user_id}/history/{page}")
@@ -148,10 +152,10 @@ def get_user_history(
 
         user_exists = users_collection.find_one({ "_id": user_id })
         if not user_exists:
-            raise HTTPException(status_code=404, detail="user does not exist")
+            raise user_doesnt_exist_exception
 
         if page <= 0:
-            raise HTTPException(status_code=400, detail="page should be greater than 0")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="page should be greater than 0")
 
         # page 1 => 0 - 10 docs
         # page 2 => 10 - 20 docs
@@ -213,4 +217,4 @@ def get_user_history(
         return {"result": final_result}
 
     except bson.errors.InvalidId:
-        raise HTTPException(status_code=400, detail="invalid id")
+        raise invalid_id_exception

@@ -14,5 +14,3 @@ def random_id() -> int:
         number = randint(100000, 999999)
         if number not in [active_q['attempt_id'] for active_q in active_quizzes]:
             return number
-
-swagger_bearer_scheme = HTTPBearer(auto_error=False)

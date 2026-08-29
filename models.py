@@ -15,12 +15,11 @@ class Quiz(BaseModel):
 
 class QuestionRequest(BaseModel):
     question: str
-    options: list[str]
+    options: list[str] | list[int]
     correct_answer: int
-    category: str
-    difficulty: str
+    category: str = "..."
+    difficulty: str = "easy"
 
 class SubmitRequest(BaseModel):
-    user_id: str
     attempt_id: int
     answers: list[dict] = [{"question_id": "...", "selected_answer": 0}]
