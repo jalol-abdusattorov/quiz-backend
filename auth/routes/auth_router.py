@@ -24,13 +24,13 @@ async def login_for_access_token(
         )
 
     if user['role'] == "admin":
-        access_token_expires = timedelta(minutes=1)
+        access_token_expires = timedelta(minutes=1440)
         access_token = create_acces_token(
             data={'sub': user['email'], 'admin': True},
             expires_delta=access_token_expires
         )
     elif user['role'] == "user":
-        access_token_expires = timedelta(minutes=1)
+        access_token_expires = timedelta(minutes=1440)
         access_token = create_acces_token(
             data={'sub': user['email'], 'admin': False},
             expires_delta=access_token_expires
